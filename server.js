@@ -110,6 +110,8 @@ function view(room, team) {
 }
 
 wss.on('connection', ws => {
+  // estado inicial para o cliente sair do "Conectando…" e mostrar a tela de criar/entrar em sala
+  ws.send(JSON.stringify({ t: 's', phase: 'lobby', msg: '', n: [], p: [] }));
   ws.on('message', m => {
     let d; try { d = JSON.parse(m); } catch { return; }
     if (d.t == 'join' && ws.slot == null) {
