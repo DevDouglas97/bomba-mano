@@ -2,6 +2,9 @@
 
 Jogo multiplayer de arena em tempo real, no estilo clássico de plantar bombas e destruir blocos, feito para jogar com os amigos direto no celular — sem instalar nada.
 
+🎮 **Jogue agora:** https://bomba-mano.onrender.com
+*(no plano gratuito o servidor dorme após 15 minutos sem uso; a primeira visita pode levar ~1 minuto para acordar)*
+
 <p align="center">
   <img src="docs/capa-bomba-mano.jpeg" alt="Capa do Bomba Mano: arena pixel art com os times Vermelho e Azul" width="320">
 </p>

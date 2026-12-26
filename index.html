@@ -208,6 +208,7 @@ function connect(){
 }
 function ui(){
   const ov=$('ov');let html='',s;
+  if(S&&S.phase!='play')$('top').textContent=joined?'SALA '+room:'BOMBA MANO 5 × 5';
   if(!S){s='off';html='<div>Conectando ao servidor…</div>'}
   else if(!joined){
     s='j'+err+room;
