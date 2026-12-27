@@ -202,11 +202,10 @@ function onState(n){
 }
 function connect(){
   ws=new WebSocket((location.protocol=='https:'?'wss://':'ws://')+location.host);
-  ws.onopen=()=>{const r=sessionStorage.getItem('bm_room');if(r)send({t:'join',name,room:r})};
   ws.onmessage=e=>{
     const d=JSON.parse(e.data);
-    if(d.t=='me'){me=d.i;joined=true;err='';room=d.room;sessionStorage.setItem('bm_room',room)}
-    else if(d.t=='err'){err=d.m;sessionStorage.removeItem('bm_room')}
+    if(d.t=='me'){me=d.i;joined=true;err='';room=d.room}
+    else if(d.t=='err'){if(!joined)err=d.m}
     else if(d.t=='map')setMap(d.g);
     else if(d.t=='s'){if(!d.n&&S){d.n=S.n;d.fill=S.fill}onState(d);S=d}
     ui();
