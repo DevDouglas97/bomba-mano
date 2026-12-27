@@ -5,10 +5,16 @@ const D = { u: [0, -1], d: [0, 1], l: [-1, 0], r: [1, 0] };
 const SPL = [[2, 11], [2, 13], [2, 15], [4, 12], [4, 14]];            // spawns do time 0 (time 1 = espelho)
 const SP = [...SPL, ...SPL.map(([x, y]) => [MW - 1 - x, y])];
 
-const srv = http.createServer((q, r) => fs.readFile(path.join(__dirname, 'index.html'), (e, d) => {
-  if (e) { r.writeHead(500); return r.end('erro'); }
-  r.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); r.end(d);
-}));
+// o arquivo de verificação do Google Search Console precisa responder na raiz do site;
+// qualquer outro caminho continua servindo o jogo
+const srv = http.createServer((q, r) => {
+  const file = q.url.split('?')[0] === '/google46d422878e071b29.html'
+    ? 'google46d422878e071b29.html' : 'index.html';
+  fs.readFile(path.join(__dirname, file), (e, d) => {
+    if (e) { r.writeHead(500); return r.end('erro'); }
+    r.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); r.end(d);
+  });
+});
 const wss = new WebSocketServer({ server: srv });
 
 // Salas: cada uma é uma partida independente, identificada por um código de 4 caracteres.
