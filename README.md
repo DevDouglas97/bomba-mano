@@ -13,7 +13,7 @@ Jogo multiplayer de arena em tempo real, no estilo clássico de plantar bombas e
 
 - **5 × 5** — até 10 jogadores por partida, divididos entre o Time Vermelho e o Time Azul. Dá para começar com 1 jogador de cada lado.
 - **Modo solo** — botão "Jogar sozinho" entra direto numa partida você + 9 bots, sem esperar ninguém.
-- **Bots completam os times** — ao iniciar, as vagas vazias da sala são preenchidas com bots de nível mediano (fogem das próprias bombas, procuram inimigos, blocos e itens, mas hesitam e erram às vezes). Dá para desligar no lobby, no botão "Bots completam".
+- **Bots completam os times** — ao iniciar, as vagas vazias da sala são preenchidas com bots de nível mediano: calculam o horário de cada explosão (inclusive em cadeia), só plantam com rota de fuga, fogem para uma casa segura e esperam a chama apagar antes de voltar; procuram inimigos, blocos e itens e percebem quando o inimigo está sem fuga — mas pensam com atraso, andam mais devagar que um humano, hesitam e erram às vezes. Dá para desligar no lobby, no botão "Bots completam".
 - **Salas com código** — crie uma sala e compartilhe o código de 4 caracteres (ou o link de convite) com os amigos; cada sala é uma partida independente. No lobby você cai automaticamente no time com menos jogadores e pode trocar de time antes de começar.
 - **Mapa grande e justo** — arena de 45 × 27 casas gerada a cada partida e espelhada no meio, para nenhum dos times ter vantagem. A metade de cima é grama e a de baixo é areia.
 - **Esconderijos** — arbustos na grama e dunas na areia escondem quem está dentro: o inimigo só aparece se um aliado seu estiver colado nele.

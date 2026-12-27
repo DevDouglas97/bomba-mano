@@ -54,93 +54,199 @@ function genMap() {
 }
 
 // ===== BOTS (nível mediano) =====
-// Reagem com um pequeno atraso, às vezes hesitam, fogem das próprias bombas e
-// procuram inimigos, blocos e itens — mas não jogam perfeito.
-// nomes simples: Bot 1, Bot 2, ... na ordem em que completam os times
+// Por que eles se matavam tanto (medido em simulação 5x5 só de bots: 78% das
+// mortes eram suicídio): o perigo era um conjunto de casas sem relógio, então
+// o bot voltava para a linha de fogo da própria bomba antes dela explodir;
+// a fuga era só uma direção, e ele passava direto do canto seguro sem virar;
+// explosão em cadeia não entrava na conta; e bomba de aliado (que não mata,
+// fogo amigo é desligado) fazia o bot fugir para o perigo de verdade.
+// Agora: perigo tem horário (com cadeia), movimento normal atravessa linha
+// de fogo só com folga e nunca para dentro dela, a fuga segue o caminho
+// inteiro até a casa segura e para nela, e só planta se a rota de fuga
+// couber no tempo do pavio.
+// Continua mediano: pensa a cada 180–300 ms, anda mais devagar que humano,
+// hesita, às vezes atrasa a bomba, não enxerga inimigo escondido no mato e
+// não prevê bloco destruído abrindo caminho novo para a explosão.
 function placeBomb(room, i, p) {
   if (room.phase != 'play' || !p.alive || p.placed >= p.nb || room.G.bombs.some(b => b.x == p.x && b.y == p.y)) return false;
   room.G.bombs.push({ x: p.x, y: p.y, t: 2500, r: p.r, o: i, tm: p.team }); p.placed++;
   return true;
 }
-// casas que vão pegar fogo em breve (chamas atuais + alcance das bombas)
-function dangerMap(room, extra, maxT) {
-  const { g, bombs, flames } = room.G, danger = new Set(flames.map(f => f.x + ',' + f.y));
-  for (const b of extra ? [...bombs, extra] : bombs) {
-    if (maxT && b !== extra && b.t > maxT) continue;   // bomba longe de explodir não trava o avanço
-    danger.add(b.x + ',' + b.y);
-    for (const [dx, dy] of Object.values(D)) for (let i = 1; i <= b.r; i++) {
-      const x = b.x + dx * i, y = b.y + dy * i, v = g[y][x];
-      if (v === 1) break;
-      danger.add(x + ',' + y);
-      if (v === 2 || v === 3) break;
-    }
+const botStep = p => Math.max(95, 182 - p.sp * 25);   // ms por casa (humano: 160)
+function blastCells(g, b) {
+  const cells = [[b.x, b.y]];
+  for (const [dx, dy] of Object.values(D)) for (let i = 1; i <= b.r; i++) {
+    const x = b.x + dx * i, y = b.y + dy * i, v = g[y][x];
+    if (v === 1) break;
+    cells.push([x, y]);
+    if (v === 2 || v === 3) break;
   }
-  return danger;
+  return cells;
 }
-// busca em largura: devolve o primeiro passo até a casa-alvo mais perto
-function bfs(room, sx, sy, isTarget, danger) {
-  const { g, bombs } = room.G, seen = new Map([[sx + ',' + sy, null]]), q = [[sx, sy, 0]];
-  while (q.length) {
-    const [x, y, dist] = q.shift();
-    if (dist > 0 && isTarget(x, y)) {
-      let k = x + ',' + y, first = null;
-      while (seen.get(k)) { first = seen.get(k); k = first.px + ',' + first.py; }
-      return { dir: first.dir, dist, x, y };
+// Mapa casa -> ms até a explosão que mata ESTE bot (própria bomba ou do time
+// oposto; aliado não mata). O horário já considera explosão em cadeia: bomba
+// atingida pelo fogo de outra explode junto, não no pavio dela.
+function lethalTimes(room, i, p, extra) {
+  const { g, bombs, flames } = room.G, all = extra ? [...bombs, extra] : bombs;
+  const blasts = all.map(b => blastCells(g, b));
+  const eff = all.map(b => flames.some(f => f.x == b.x && f.y == b.y) ? 0 : b.t);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    all.forEach((b, bi) => {
+      for (const [x, y] of blasts[bi]) {
+        const j = all.findIndex(o => o.x == x && o.y == y);
+        if (j >= 0 && eff[j] > eff[bi]) { eff[j] = eff[bi]; changed = true; }
+      }
+    });
+  }
+  const lethal = new Map(), mark = (x, y, t) => {
+    const k = x + ',' + y;
+    if (!lethal.has(k) || t < lethal.get(k)) lethal.set(k, t);
+  };
+  for (const f of flames) if (f.tm != p.team || f.o == i) mark(f.x, f.y, f.t - 400);   // chama acesa: já explodiu
+  all.forEach((b, bi) => { if (b.tm != p.team || b.o == i) for (const [x, y] of blasts[bi]) mark(x, y, eff[bi]); });
+  return lethal;
+}
+// Busca em largura com relógio: cada passo leva `step` ms, e uma casa letal só
+// pode ser atravessada se der tempo de sair antes da explosão (com margem).
+// No movimento normal a margem é grande (700 ms): atravessa linha de fogo só
+// com folga e nunca para dentro dela — voltar para a própria explosão, não.
+function bfs(room, sx, sy, isTarget, opts = {}) {
+  const { g, bombs } = room.G, lethal = opts.lethal, step = opts.step || 182;
+  const margin = opts.margin ?? 200, maxDist = opts.maxDist || 80;
+  const timingOk = (x, y, arrive, stay) => {
+    if (!lethal) return true;
+    const t = lethal.get(x + ',' + y);
+    if (t === undefined) return true;
+    // o primeiro passo pode ser imediato (quem estava parado anda na hora),
+    // então a casa pode ser ocupada um passo antes do horário nominal
+    if (arrive - step >= t + 400) return true;   // chama já apagou quando pisar
+    return !opts.blockLethal && arrive + stay + margin <= t;
+  };
+  const dirs = Object.entries(D).sort(() => Math.random() - .5);
+  const seen = new Map([[sx + ',' + sy, null]]), q = [[sx, sy, 0]];
+  for (let head = 0; head < q.length; head++) {
+    const [x, y, dist] = q[head];
+    if (dist > 0 && isTarget(x, y) && !(opts.targetSafe && lethal && lethal.has(x + ',' + y)) &&
+      timingOk(x, y, dist * step, opts.targetStay || 0)) {
+      let k = x + ',' + y, first = null; const path = [[x, y]];
+      while (seen.get(k)) { first = seen.get(k); path.unshift([first.px, first.py]); k = first.px + ',' + first.py; }
+      path.shift();   // path = passos que faltam, sem a casa de partida
+      return { dir: first.dir, dist, x, y, path };
     }
-    if (dist >= 80) continue;   // o mapa tem 45 de largura: precisa enxergar o outro lado
-    for (const [dir, [dx, dy]] of Object.entries(D)) {
+    if (dist >= maxDist) continue;
+    for (const [dir, [dx, dy]] of dirs) {
       const nx = x + dx, ny = y + dy, k = nx + ',' + ny, v = g[ny] && g[ny][nx];
       if (seen.has(k) || (v !== 0 && v !== 3)) continue;
       if (bombs.some(b => b.x == nx && b.y == ny)) continue;
-      if (danger && danger.has(k) && !isTarget(nx, ny)) continue;
+      if (opts.blockCell && opts.blockCell[0] == nx && opts.blockCell[1] == ny) continue;
+      if (!timingOk(nx, ny, (dist + 1) * step, step)) continue;
       seen.set(k, { px: x, py: y, dir }); q.push([nx, ny, dist + 1]);
     }
   }
   return null;
 }
+// Fugir é seguir o caminho até uma casa segura e parar nela — não é só apontar
+// uma direção e torcer para virar no canto certo entre um pensamento e outro.
+function flee(room, i, p, lethal) {
+  const step = botStep(p);
+  const safe = bfs(room, p.x, p.y, (x, y) => !lethal.has(x + ',' + y), { lethal, step, margin: 200, maxDist: 16 })
+    || bfs(room, p.x, p.y, (x, y) => (lethal.get(x + ',' + y) ?? 9999) > 1000, { lethal, step, margin: 0, maxDist: 16 });
+  if (safe) { p.dir = safe.dir; p.path = safe.path; p.dest = [safe.x, safe.y]; return; }
+  // sem casa segura alcançável: pelo menos ganha tempo na casa que explode depois
+  const { g, bombs } = room.G, here = lethal.get(p.x + ',' + p.y) ?? -1;
+  const opts = Object.entries(D).map(([dir, [dx, dy]]) => ({ dir, x: p.x + dx, y: p.y + dy }))
+    .filter(o => (g[o.y][o.x] === 0 || g[o.y][o.x] === 3) && !bombs.some(b => b.x == o.x && b.y == o.y))
+    .sort((a, b) => (lethal.get(b.x + ',' + b.y) ?? 9999) - (lethal.get(a.x + ',' + a.y) ?? 9999));
+  if (opts.length && (lethal.get(opts[0].x + ',' + opts[0].y) ?? 9999) > here) {
+    p.dir = opts[0].dir; p.path = [[opts[0].x, opts[0].y]]; p.dest = [opts[0].x, opts[0].y];
+  } else p.dir = null;
+}
 function botThink(room, i, p) {
-  const { g, items, pl } = room.G;
-  const danger = dangerMap(room);                    // perigo total: para fugir e plantar
-  const soon = dangerMap(room, null, 1100);          // perigo iminente: para escolher caminho
-  const flee = () => {
-    const dg = dangerMap(room), safe = (x, y) => !dg.has(x + ',' + y);
-    const s = bfs(room, p.x, p.y, safe, dg) || bfs(room, p.x, p.y, safe);
-    p.dir = s ? s.dir : null;
-  };
-  if (danger.has(p.x + ',' + p.y)) return flee();
-  if (Math.random() < .08) { p.dir = Math.random() < .5 ? null : 'udlr'[Math.floor(Math.random() * 4)]; return; }  // hesitação rara
-  const enemies = pl.filter(q => q && q.alive && q.team != p.team);
-  const foe = bfs(room, p.x, p.y, (x, y) => enemies.some(q => q.x == x && q.y == y), soon);
+  const { g, items, pl } = room.G, step = botStep(p);
+  const lethal = lethalTimes(room, i, p);
+  if (lethal.has(p.x + ',' + p.y)) {
+    const onSafePath = p.path && p.path.length && p.dest && !lethal.has(p.dest[0] + ',' + p.dest[1]) &&
+      p.path.every(([x, y], k) => { const t = lethal.get(x + ',' + y); return t === undefined || (k + 1) * step + step + 200 <= t; });
+    if (onSafePath) return;   // já está saindo: segue o caminho em vez de replanejar e voltar
+    p.path = null; p.dest = null;
+    return flee(room, i, p, lethal);
+  }
+  p.path = null; p.dest = null;
+  if (Math.random() < .05) { p.dir = null; return; }   // hesitação: para, não anda para o fogo
+  const allies = pl.filter(q => q && q.alive && q.team == p.team);
+  // inimigo no esconderijo só é alvo se um aliado estiver colado nele (mesma regra da tela)
+  const enemies = pl.filter(q => q && q.alive && q.team != p.team &&
+    (g[q.y][q.x] !== 3 || allies.some(a => Math.hypot(a.x - q.x, a.y - q.y) <= 1.5)));
+  const normal = { lethal, step, margin: 700, targetSafe: true };   // atravessa linha de fogo só com folga, sem parar nela
+  const foe = bfs(room, p.x, p.y, (x, y) => enemies.some(q => q.x == x && q.y == y), { ...normal, targetStay: 600 });
   const aligned = enemies.some(q => (q.x == p.x || q.y == p.y) && Math.abs(q.x - p.x) + Math.abs(q.y - p.y) >= 1 && Math.abs(q.x - p.x) + Math.abs(q.y - p.y) <= p.r &&
     ![...Array(Math.abs(q.x - p.x) + Math.abs(q.y - p.y) - 1)].some((_, k) =>
       g[p.y + Math.sign(q.y - p.y) * (k + 1)][p.x + Math.sign(q.x - p.x) * (k + 1)] >= 1));
   const nearBlock = Object.values(D).some(([dx, dy]) => g[p.y + dy][p.x + dx] === 2);
   const nearEnemy = enemies.some(q => Math.abs(q.x - p.x) + Math.abs(q.y - p.y) <= 1);
   const teamBombs = room.G.bombs.filter(b => b.tm == p.team).length;
-  // planta para atacar; bloco só quando ele está no caminho (sem rota até o inimigo)
-  if (p.bombCd <= 0 && teamBombs < 2 && (aligned || nearEnemy || (nearBlock && !foe && Math.random() < .7))) {
-    const dg = dangerMap(room, { x: p.x, y: p.y, r: p.r, t: 0 });
-    const esc = bfs(room, p.x, p.y, (x, y) => !dg.has(x + ',' + y));   // atravessa o perigo para sair dele
-    if (esc && esc.dist <= 5 && placeBomb(room, i, p)) { p.bombCd = 4400 + Math.random() * 2400; return flee(); }
+  // planta para atacar; bloco só quando ele está no caminho (sem rota até o inimigo).
+  // Só planta com rota de fuga que caiba no pavio, contando as outras bombas e a cadeia.
+  if (p.bombCd <= 0 && teamBombs < 3 && (aligned || nearEnemy || (foe && foe.dist <= 4) || (nearBlock && (!foe || foe.dist > 8) && Math.random() < .7))) {
+    const dg = lethalTimes(room, i, p, { x: p.x, y: p.y, t: 2500, r: p.r, o: i, tm: p.team });
+    // armadilha: inimigo perto e sem fuga fácil da bomba que eu plantaria aqui
+    // (às vezes o bot não percebe, para não jogar perfeito)
+    const trap = foe && foe.dist <= 3 && Math.random() >= .25 && enemies.some(q =>
+      Math.abs(q.x - p.x) + Math.abs(q.y - p.y) <= p.r + 1 &&
+      !(esc => esc && esc.dist <= 3)(bfs(room, q.x, q.y, (x, y) => !dg.has(x + ',' + y),
+        { lethal: dg, step: 160, margin: 0, maxDist: 8, blockCell: [p.x, p.y] })));
+    if (trap || Math.random() >= .15) {   // às vezes atrasa a decisão, como gente
+      const esc = bfs(room, p.x, p.y, (x, y) => !dg.has(x + ',' + y), { lethal: dg, step, margin: 350, maxDist: 6 });
+      if (esc && esc.dist * step <= 1500 && placeBomb(room, i, p)) {
+        p.bombCd = p.nb > 1 ? 1800 + Math.random() * 1000 : foe && foe.dist <= 5 ? 2600 + Math.random() * 1000 : 3000 + Math.random() * 1400;
+        return flee(room, i, p, dg);
+      }
+    }
   }
-  const item = bfs(room, p.x, p.y, (x, y) => items[x + ',' + y], soon);
-  if (item && item.dist <= 3) { p.dir = item.dir; return; }
-  if (foe && foe.dist > 1) { p.dir = foe.dir; return; }          // caça o time oposto
-  if (foe) {                                                      // colado e sem bomba: recua para o lado
-    const side = Object.entries(D).filter(([, [dx, dy]]) => (g[p.y + dy][p.x + dx] === 0 || g[p.y + dy][p.x + dx] === 3) && !danger.has((p.x + dx) + ',' + (p.y + dy)));
-    p.dir = side.length ? side[Math.floor(Math.random() * side.length)][0] : null;
+  const item = bfs(room, p.x, p.y, (x, y) => items[x + ',' + y], { ...normal, targetStay: 800 });
+  if (item && item.dist <= 6) { p.dir = item.dir; p.path = item.path; p.dest = [item.x, item.y]; return; }
+  if (foe && foe.dist > 1) { p.dir = foe.dir; p.path = foe.path; p.dest = [foe.x, foe.y]; return; }   // caça o time oposto
+  if (foe) {   // colado e sem bomba: recua para longe do inimigo, sem pisar em perigo
+    const back = Object.entries(D).map(([dir, [dx, dy]]) => ({ dir, x: p.x + dx, y: p.y + dy }))
+      .filter(o => (g[o.y][o.x] === 0 || g[o.y][o.x] === 3) && !lethal.has(o.x + ',' + o.y) &&
+        !room.G.bombs.some(b => b.x == o.x && b.y == o.y))
+      .sort((a, b) => Math.min(...enemies.map(q => Math.abs(q.x - b.x) + Math.abs(q.y - b.y))) -
+        Math.min(...enemies.map(q => Math.abs(q.x - a.x) + Math.abs(q.y - a.y))));
+    if (back.length) { p.dir = back[0].dir; p.path = [[back[0].x, back[0].y]]; p.dest = [back[0].x, back[0].y]; }
+    else p.dir = null;
     return;
   }
   // sem rota até o inimigo: avança para o campo oposto, abrindo caminho
-  const push = bfs(room, p.x, p.y, (x) => p.team ? x <= 14 : x >= 30, soon);
-  if (push && push.dist > 0) { p.dir = push.dir; return; }
+  const push = bfs(room, p.x, p.y, (x) => p.team ? x <= 14 : x >= 30, { ...normal, targetStay: 600 });
+  if (push && push.dist > 0) { p.dir = push.dir; p.path = push.path; p.dest = [push.x, push.y]; return; }
   const fwd = (x) => p.team ? x <= p.x + 2 : x >= p.x - 2;
-  const block = bfs(room, p.x, p.y, (x, y) => fwd(x) && Object.values(D).some(([dx, dy]) => g[y + dy] && g[y + dy][x + dx] === 2), soon);
-  if (block && block.dist > 0) { p.dir = block.dir; return; }
-  const open = Object.entries(D).filter(([dir, [dx, dy]]) => (g[p.y + dy][p.x + dx] === 0 || g[p.y + dy][p.x + dx] === 3) && !soon.has((p.x + dx) + ',' + (p.y + dy)));
-  const ahead = open.filter(([dir]) => p.team ? dir == 'l' : dir == 'r');
+  const block = bfs(room, p.x, p.y, (x, y) => fwd(x) && Object.values(D).some(([dx, dy]) => g[y + dy] && g[y + dy][x + dx] === 2), { ...normal, targetStay: 600 });
+  if (block && block.dist > 0) { p.dir = block.dir; p.path = block.path; p.dest = [block.x, block.y]; return; }
+  const advance = bfs(room, p.x, p.y, (x) => p.team ? x <= p.x - 3 : x >= p.x + 3, { ...normal, targetStay: 600, maxDist: 10 });
+  if (advance) { p.dir = advance.dir; p.path = advance.path; p.dest = [advance.x, advance.y]; return; }
+  const open = Object.entries(D).map(([dir, [dx, dy]]) => ({ dir, x: p.x + dx, y: p.y + dy }))
+    .filter(o => (g[o.y][o.x] === 0 || g[o.y][o.x] === 3) && !lethal.has(o.x + ',' + o.y) &&
+      !room.G.bombs.some(b => b.x == o.x && b.y == o.y));
+  const ahead = open.filter(o => p.team ? o.dir == 'l' : o.dir == 'r');
   const pool = ahead.length && Math.random() < .7 ? ahead : open;
-  p.dir = pool.length ? pool[Math.floor(Math.random() * pool.length)][0] : null;
+  if (pool.length) {
+    const o = pool[Math.floor(Math.random() * pool.length)];
+    p.dir = o.dir; p.path = [[o.x, o.y]]; p.dest = [o.x, o.y];
+  } else p.dir = null;
+}
+// Entre um pensamento e outro, o bot segue o caminho que planejou (virando nos
+// cantos) e para no destino, em vez de andar reto até o próximo pensamento.
+function steerBot(room, i, p) {
+  if (!p.path) return;
+  while (p.path.length && p.path[0][0] == p.x && p.path[0][1] == p.y) p.path.shift();
+  if (!p.path.length) { p.path = null; p.dir = null; p.think = Math.min(p.think, 0); return; }
+  const [nx, ny] = p.path[0], dx = nx - p.x, dy = ny - p.y, v = room.G.g[ny] && room.G.g[ny][nx];
+  if (Math.abs(dx) + Math.abs(dy) != 1 || (v !== 0 && v !== 3) || room.G.bombs.some(b => b.x == nx && b.y == ny)) {
+    p.path = null; p.dir = null; p.think = Math.min(p.think, 0); return;   // caminho fechou: repensa já
+  }
+  p.dir = Object.keys(D).find(d => D[d][0] == dx && D[d][1] == dy);
 }
 
 function start(room) {
@@ -156,7 +262,7 @@ function start(room) {
     for (let i = 0; i < MAXP; i++) {
       if (pl[i]) continue;
       const team = cnt[0] < PER ? 0 : 1, [sx, sy] = SPL[cnt[team]++];
-      pl[i] = { x: team ? MW - 1 - sx : sx, y: sy, team, alive: true, nb: 1, r: 2, sp: 0, cd: 0, placed: 0, dir: null, bot: true, think: Math.random() * 500, bombCd: 3000 };
+      pl[i] = { x: team ? MW - 1 - sx : sx, y: sy, team, alive: true, nb: 1, r: 2, sp: 0, cd: 0, placed: 0, dir: null, bot: true, think: Math.random() * 500, bombCd: 1500, path: null, dest: null };
       room.bots[i] = ['Bot ' + (++bi), team];
     }
   }
@@ -188,17 +294,25 @@ function explode(room, b) {
 
 function update(room, dt) {
   const { g, items, bombs, pl } = room.G;
-  pl.forEach((p, i) => {   // cérebro dos bots: pensa a cada ~250 ms
+  pl.forEach((p, i) => {   // cérebro dos bots: pensa a cada 180–300 ms
     if (!p || !p.bot || !p.alive) return;
     p.bombCd -= dt; p.think -= dt;
-    if (p.think <= 0) { p.think = 300 + Math.random() * 200; botThink(room, i, p); }
+    steerBot(room, i, p);
+    // reflexo: explosão iminente na casa atual, ou passo prestes a entrar no fogo
+    const lethal = lethalTimes(room, i, p), here = lethal.get(p.x + ',' + p.y);
+    if (here !== undefined && here <= 700) p.think = Math.min(p.think, 0);
+    else if (here === undefined && p.dir) {
+      const [dx, dy] = D[p.dir], t = lethal.get((p.x + dx) + ',' + (p.y + dy));
+      if (t !== undefined && t <= botStep(p) + 200) { p.dir = null; p.path = null; p.think = Math.min(p.think, 0); }
+    }
+    if (p.think <= 0) { p.think = 180 + Math.random() * 120; botThink(room, i, p); }
   });
   for (const p of pl) {
     if (!p || !p.alive) continue;
     p.cd -= dt;
     if (p.cd <= 0 && p.dir) {
       const [dx, dy] = D[p.dir], nx = p.x + dx, ny = p.y + dy, v = g[ny][nx];
-      if ((v === 0 || v === 3) && !bombs.some(b => b.x == nx && b.y == ny)) { p.x = nx; p.y = ny; p.cd = p.bot ? Math.max(95, 182 - p.sp * 25) : Math.max(70, 160 - p.sp * 25); }
+      if ((v === 0 || v === 3) && !bombs.some(b => b.x == nx && b.y == ny)) { p.x = nx; p.y = ny; p.cd = p.bot ? botStep(p) : Math.max(70, 160 - p.sp * 25); }
     }
     const k = p.x + ',' + p.y, it = items[k];
     if (it) { if (it == 'B') p.nb++; if (it == 'R') p.r++; if (it == 'S') p.sp++; delete items[k]; room.G.ei.push([p.x, p.y, '']); }
@@ -274,7 +388,7 @@ wss.on('connection', ws => {
 // Simulação a cada 40 ms; envio do estado a cada 3 ticks (~8x/s) para economizar banda.
 // Os nomes só vão junto quando mudam (entrou/saiu/trocou de time), não em todo pacote.
 let last = Date.now(), tick = 0;
-setInterval(() => {
+if (require.main === module) setInterval(() => {
   const now = Date.now(), dt = Math.min(100, now - last); last = now; tick++;
   for (const room of rooms.values()) {
     if (room.phase == 'play') update(room, dt);
@@ -300,4 +414,5 @@ setInterval(() => {
   }
 }, 40);
 
-srv.listen(PORT, '0.0.0.0', () => console.log('Bomba Mano 5x5 rodando na porta ' + PORT));
+if (require.main === module) srv.listen(PORT, '0.0.0.0', () => console.log('Bomba Mano 5x5 rodando na porta ' + PORT));
+module.exports = { start, update, botThink, lethalTimes, bfs, genMap, placeBomb };
