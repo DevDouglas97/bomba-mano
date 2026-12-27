@@ -5,14 +5,18 @@ const D = { u: [0, -1], d: [0, 1], l: [-1, 0], r: [1, 0] };
 const SPL = [[2, 11], [2, 13], [2, 15], [4, 12], [4, 14]];            // spawns do time 0 (time 1 = espelho)
 const SP = [...SPL, ...SPL.map(([x, y]) => [MW - 1 - x, y])];
 
-// o arquivo de verificação do Google Search Console precisa responder na raiz do site;
-// qualquer outro caminho continua servindo o jogo
+// arquivos que precisam responder na raiz do site (verificação do Google Search
+// Console, robots.txt e sitemap.xml); qualquer outro caminho continua servindo o jogo
+const STATIC = {
+  '/google46d422878e071b29.html': ['google46d422878e071b29.html', 'text/html; charset=utf-8'],
+  '/robots.txt': ['robots.txt', 'text/plain; charset=utf-8'],
+  '/sitemap.xml': ['sitemap.xml', 'application/xml; charset=utf-8'],
+};
 const srv = http.createServer((q, r) => {
-  const file = q.url.split('?')[0] === '/google46d422878e071b29.html'
-    ? 'google46d422878e071b29.html' : 'index.html';
+  const [file, type] = STATIC[q.url.split('?')[0]] || ['index.html', 'text/html; charset=utf-8'];
   fs.readFile(path.join(__dirname, file), (e, d) => {
     if (e) { r.writeHead(500); return r.end('erro'); }
-    r.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); r.end(d);
+    r.writeHead(200, { 'Content-Type': type }); r.end(d);
   });
 });
 const wss = new WebSocketServer({ server: srv });
