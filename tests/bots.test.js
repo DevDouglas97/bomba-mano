@@ -38,7 +38,7 @@ function client() {
   };
   return c;
 }
-const botsIn = state => (state.n || []).filter(n => n && n[0].startsWith('🤖'));
+const botsIn = state => (state.n || []).filter(n => n && /^Bot \d+$/.test(n[0]));
 
 test('modo solo: entra direto numa partida 5x5 com 9 bots', async () => {
   const c = client(); await c.open;
@@ -50,6 +50,9 @@ test('modo solo: entra direto numa partida 5x5 com 9 bots', async () => {
   assert.deepStrictEqual(s.a, [5, 5], 'cinco vivos de cada lado');
   const named = await c.waitFor(() => c.msgs.find(m => m.t === 's' && m.n && m.n.filter(Boolean).length === 10));
   assert.strictEqual(botsIn(named).length, 9, 'nove bots nomeados');
+  assert.deepStrictEqual(botsIn(named).map(n => n[0]).sort(),
+    ['Bot 1', 'Bot 2', 'Bot 3', 'Bot 4', 'Bot 5', 'Bot 6', 'Bot 7', 'Bot 8', 'Bot 9'],
+    'nomes são Bot 1 até Bot 9, sem nomes de pessoas');
   assert.strictEqual(named.n.filter(n => n && n[1] === 0).length, 5, 'time vermelho completo');
   assert.strictEqual(named.n.filter(n => n && n[1] === 1).length, 5, 'time azul completo');
   c.ws.close();
@@ -62,7 +65,7 @@ test('bots se movem, plantam bombas e não se matam todos de uma vez', async () 
   const start = new Map(c.state().p.map(p => [p[0], p[2] + ',' + p[3]]));
   let sawBomb = false, moved = 0;
   const t0 = Date.now();
-  while (Date.now() - t0 < 12000 && !(sawBomb && moved >= 5)) {
+  while (Date.now() - t0 < 10000) {   // observa 10 s de partida de verdade
     await wait(250);
     const s = c.state();
     if (!s) continue;
@@ -72,7 +75,7 @@ test('bots se movem, plantam bombas e não se matam todos de uma vez', async () 
   assert.ok(moved >= 5, `pelo menos 5 bots saíram do lugar (moveram ${moved})`);
   assert.ok(sawBomb, 'algum bot plantou bomba (ou ela já explodiu)');
   const alive = c.state().a[0] + c.state().a[1];
-  assert.ok(alive >= 6, `bots não são suicidas: ${alive} vivos após a observação`);
+  assert.ok(alive >= 7, `bots não se matam rápido: ${alive} vivos após 10 s`);
   c.ws.close();
 });
 

@@ -46,7 +46,7 @@ function genMap() {
 // ===== BOTS (nível mediano) =====
 // Reagem com um pequeno atraso, às vezes hesitam, fogem das próprias bombas e
 // procuram inimigos, blocos e itens — mas não jogam perfeito.
-const BOT_NAMES = ['🤖 Zé', '🤖 Bia', '🤖 Rafa', '🤖 Léo', '🤖 Mia', '🤖 Theo', '🤖 Nina', '🤖 Caio', '🤖 Luna'];
+// nomes simples: Bot 1, Bot 2, ... na ordem em que completam os times
 function placeBomb(room, i, p) {
   if (room.phase != 'play' || !p.alive || p.placed >= p.nb || room.G.bombs.some(b => b.x == p.x && b.y == p.y)) return false;
   room.G.bombs.push({ x: p.x, y: p.y, t: 2500, r: p.r, o: i, tm: p.team }); p.placed++;
@@ -56,7 +56,6 @@ function placeBomb(room, i, p) {
 function dangerMap(room, extra) {
   const { g, bombs, flames } = room.G, danger = new Set(flames.map(f => f.x + ',' + f.y));
   for (const b of extra ? [...bombs, extra] : bombs) {
-    if (!extra && b.t > 2000) continue;              // bomba recém-plantada ainda dá tempo de sair
     danger.add(b.x + ',' + b.y);
     for (const [dx, dy] of Object.values(D)) for (let i = 1; i <= b.r; i++) {
       const x = b.x + dx * i, y = b.y + dy * i, v = g[y][x];
@@ -90,24 +89,29 @@ function bfs(room, sx, sy, isTarget, danger) {
 }
 function botThink(room, i, p) {
   const { g, items, pl } = room.G, danger = dangerMap(room);
-  const flee = () => { const s = bfs(room, p.x, p.y, (x, y) => !dangerMap(room).has(x + ',' + y)); p.dir = s ? s.dir : null; };
+  const flee = () => {
+    const dg = dangerMap(room), safe = (x, y) => !dg.has(x + ',' + y);
+    const s = bfs(room, p.x, p.y, safe, dg) || bfs(room, p.x, p.y, safe);
+    p.dir = s ? s.dir : null;
+  };
   if (danger.has(p.x + ',' + p.y)) return flee();
-  if (Math.random() < .12) { p.dir = Math.random() < .5 ? null : 'udlr'[Math.floor(Math.random() * 4)]; return; }  // hesitação
+  if (Math.random() < .2) { p.dir = Math.random() < .5 ? null : 'udlr'[Math.floor(Math.random() * 4)]; return; }  // hesitação
   const enemies = pl.filter(q => q && q.alive && q.team != p.team);
   const aligned = enemies.some(q => (q.x == p.x || q.y == p.y) && Math.abs(q.x - p.x) + Math.abs(q.y - p.y) <= p.r &&
     ![...Array(Math.abs(q.x - p.x) + Math.abs(q.y - p.y) - 1)].some((_, k) =>
       g[p.y + Math.sign(q.y - p.y) * (k + 1)][p.x + Math.sign(q.x - p.x) * (k + 1)] >= 1));
   const nearBlock = Object.values(D).some(([dx, dy]) => g[p.y + dy][p.x + dx] === 2);
   const nearEnemy = enemies.some(q => Math.abs(q.x - p.x) + Math.abs(q.y - p.y) <= 1);
-  if (p.bombCd <= 0 && (aligned || nearBlock || nearEnemy)) {
+  const teamBombs = room.G.bombs.filter(b => b.tm == p.team).length;
+  if (p.bombCd <= 0 && teamBombs < 3 && (aligned || nearEnemy || (nearBlock && Math.random() < .45))) {
     // só planta se tiver para onde fugir
     const esc = bfs(room, p.x, p.y, (x, y) => !dangerMap(room, { x: p.x, y: p.y, r: p.r, t: 0 }).has(x + ',' + y));
-    if (esc && esc.dist <= 6 && placeBomb(room, i, p)) { p.bombCd = 2200 + Math.random() * 1500; return flee(); }
+    if (esc && esc.dist <= 6 && placeBomb(room, i, p)) { p.bombCd = 4200 + Math.random() * 2600; return flee(); }
   }
   const item = bfs(room, p.x, p.y, (x, y) => items[x + ',' + y], danger);
   if (item && item.dist <= 8) { p.dir = item.dir; return; }
   const foe = bfs(room, p.x, p.y, (x, y) => enemies.some(q => q.x == x && q.y == y), danger);
-  if (foe && foe.dist > 1) { p.dir = foe.dir; return; }
+  if (foe && foe.dist > 2) { p.dir = foe.dir; return; }
   const block = bfs(room, p.x, p.y, (x, y) => Object.values(D).some(([dx, dy]) => g[y + dy] && g[y + dy][x + dx] === 2), danger);
   if (block && block.dist > 0) { p.dir = block.dir; return; }
   const open = Object.entries(D).filter(([, [dx, dy]]) => (g[p.y + dy][p.x + dx] === 0 || g[p.y + dy][p.x + dx] === 3) && !danger.has((p.x + dx) + ',' + (p.y + dy)));
@@ -127,8 +131,8 @@ function start(room) {
     for (let i = 0; i < MAXP; i++) {
       if (pl[i]) continue;
       const team = cnt[0] < PER ? 0 : 1, [sx, sy] = SPL[cnt[team]++];
-      pl[i] = { x: team ? MW - 1 - sx : sx, y: sy, team, alive: true, nb: 1, r: 2, sp: 0, cd: 0, placed: 0, dir: null, bot: true, think: Math.random() * 400, bombCd: 1200 };
-      room.bots[i] = [BOT_NAMES[bi++ % BOT_NAMES.length], team];
+      pl[i] = { x: team ? MW - 1 - sx : sx, y: sy, team, alive: true, nb: 1, r: 2, sp: 0, cd: 0, placed: 0, dir: null, bot: true, think: Math.random() * 500, bombCd: 3000 };
+      room.bots[i] = ['Bot ' + (++bi), team];
     }
   }
   room.G = { g, items: {}, bombs: [], flames: [], pl, ec: [], ei: [] };
@@ -162,14 +166,14 @@ function update(room, dt) {
   pl.forEach((p, i) => {   // cérebro dos bots: pensa a cada ~250 ms
     if (!p || !p.bot || !p.alive) return;
     p.bombCd -= dt; p.think -= dt;
-    if (p.think <= 0) { p.think = 220 + Math.random() * 180; botThink(room, i, p); }
+    if (p.think <= 0) { p.think = 340 + Math.random() * 220; botThink(room, i, p); }
   });
   for (const p of pl) {
     if (!p || !p.alive) continue;
     p.cd -= dt;
     if (p.cd <= 0 && p.dir) {
       const [dx, dy] = D[p.dir], nx = p.x + dx, ny = p.y + dy, v = g[ny][nx];
-      if ((v === 0 || v === 3) && !bombs.some(b => b.x == nx && b.y == ny)) { p.x = nx; p.y = ny; p.cd = Math.max(70, 160 - p.sp * 25); }
+      if ((v === 0 || v === 3) && !bombs.some(b => b.x == nx && b.y == ny)) { p.x = nx; p.y = ny; p.cd = p.bot ? Math.max(100, 195 - p.sp * 25) : Math.max(70, 160 - p.sp * 25); }
     }
     const k = p.x + ',' + p.y, it = items[k];
     if (it) { if (it == 'B') p.nb++; if (it == 'R') p.r++; if (it == 'S') p.sp++; delete items[k]; room.G.ei.push([p.x, p.y, '']); }
