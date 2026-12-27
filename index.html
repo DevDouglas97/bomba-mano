@@ -208,7 +208,7 @@ function connect(){
     if(d.t=='me'){me=d.i;joined=true;err='';room=d.room;sessionStorage.setItem('bm_room',room)}
     else if(d.t=='err'){err=d.m;sessionStorage.removeItem('bm_room')}
     else if(d.t=='map')setMap(d.g);
-    else if(d.t=='s'){if(!d.n&&S)d.n=S.n;onState(d);S=d}
+    else if(d.t=='s'){if(!d.n&&S){d.n=S.n;d.fill=S.fill}onState(d);S=d}
     ui();
   };
   ws.onclose=()=>{joined=false;me=-1;S=null;MAP=null;ui();setTimeout(connect,1500)};
@@ -219,21 +219,23 @@ function ui(){
   if(!S){s='off';html='<div>Conectando ao servidor…</div>'}
   else if(!joined){
     s='j'+err+room;
-    html='<h2 class="lg">BOMBA MANO</h2><div>5 × 5</div><input id="nm" maxlength="10" placeholder="SEU NOME" value="'+name.replace(/["<]/g,'')+'"><button class="btn" id="cr">Criar sala</button><div>— ou entre com um código —</div><input id="cd" maxlength="4" placeholder="CÓDIGO" style="text-transform:uppercase" value="'+room.replace(/["<]/g,'')+'"><button class="btn" id="go">Entrar na sala</button>'+(err?'<div>'+err+'</div>':'');
+    html='<h2 class="lg">BOMBA MANO</h2><div>5 × 5</div><input id="nm" maxlength="10" placeholder="SEU NOME" value="'+name.replace(/["<]/g,'')+'"><button class="btn" id="solo">Jogar sozinho</button><div>você + 9 bots, partida na hora</div><button class="btn" id="cr">Criar sala</button><div>— ou entre com um código —</div><input id="cd" maxlength="4" placeholder="CÓDIGO" style="text-transform:uppercase" value="'+room.replace(/["<]/g,'')+'"><button class="btn" id="go">Entrar na sala</button>'+(err?'<div>'+err+'</div>':'');
   }else if(S.phase!='play'){
     const col=t=>S.n.map((n,i)=>n&&n[1]==t?'<div class="pl">'+(i==me?'▶ ':'')+n[0].replace(/</g,'')+'</div>':'').join('');
     const c=[0,1].map(t=>S.n.filter(n=>n&&n[1]==t).length);
-    s='l'+S.phase+S.msg+JSON.stringify(S.n);
-    html='<h2 class="'+(S.msg?'':'lg')+'">'+(S.msg||'BOMBA MANO')+'</h2><div>SALA <b style="color:#ffd23f">'+room+'</b> <button class="btn" id="cp" style="padding:6px 10px;font-size:13px">Copiar link</button></div><div style="display:flex;gap:18px;text-align:left"><div style="color:#ff6b78;min-width:120px">VERMELHO '+c[0]+'/5'+col(0)+'</div><div style="color:#5db8ff;min-width:120px">AZUL '+c[1]+'/5'+col(1)+'</div></div><button class="btn" id="tm">Trocar de time</button><button class="btn" id="st" '+(c[0]&&c[1]?'':'disabled')+'>'+(c[0]&&c[1]?(S.msg?'Jogar de novo':'Iniciar partida'):'Precisa de 1 por time')+'</button>';
+    s='l'+S.phase+S.msg+S.fill+JSON.stringify(S.n);
+    html='<h2 class="'+(S.msg?'':'lg')+'">'+(S.msg||'BOMBA MANO')+'</h2><div>SALA <b style="color:#ffd23f">'+room+'</b> <button class="btn" id="cp" style="padding:6px 10px;font-size:13px">Copiar link</button></div><div style="display:flex;gap:18px;text-align:left"><div style="color:#ff6b78;min-width:120px">VERMELHO '+c[0]+'/5'+col(0)+'</div><div style="color:#5db8ff;min-width:120px">AZUL '+c[1]+'/5'+col(1)+'</div></div><button class="btn" id="tm">Trocar de time</button><button class="btn" id="bt">Bots completam: '+(S.fill?'SIM':'NÃO')+'</button><button class="btn" id="st" '+((c[0]&&c[1])||S.fill?'':'disabled')+'>'+((c[0]&&c[1])||S.fill?(S.msg?'Jogar de novo':'Iniciar partida'):'Precisa de 1 por time')+'</button>';
   }else s='play';
   if(s!==sig){
     sig=s;ov.className=s=='play'?'h':'';ov.innerHTML=html;
-    const go=$('go'),cr=$('cr'),st=$('st'),tm=$('tm'),cp=$('cp');
+    const go=$('go'),cr=$('cr'),solo=$('solo'),st=$('st'),tm=$('tm'),bt=$('bt'),cp=$('cp');
     const myName=()=>{name=$('nm').value.trim()||'Jogador';try{localStorage.setItem('bm_name',name)}catch(e){}return name};
     if(cr)cr.onclick=()=>send({t:'join',name:myName(),create:true});
+    if(solo)solo.onclick=()=>send({t:'join',name:myName(),solo:true});
     if(go)go.onclick=()=>send({t:'join',name:myName(),room:$('cd').value.trim().toUpperCase()});
     if(st)st.onclick=()=>send({t:'start'});
     if(tm)tm.onclick=()=>send({t:'team'});
+    if(bt)bt.onclick=()=>send({t:'bots'});
     if(cp)cp.onclick=()=>{const link=location.origin+location.pathname+'?sala='+room;
       if(navigator.clipboard)navigator.clipboard.writeText(link).then(()=>cp.textContent='Link copiado!');
       else cp.textContent=link};

@@ -18,7 +18,7 @@ function newRoom() {
   const abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';   // sem I, L, O, 0, 1 (confundem na hora de ditar)
   let code;
   do { code = [...Array(4)].map(() => abc[Math.floor(Math.random() * abc.length)]).join(''); } while (rooms.has(code));
-  const room = { code, slots: Array(MAXP).fill(null), G: null, phase: 'lobby', msg: '', namesDirty: true };
+  const room = { code, slots: Array(MAXP).fill(null), G: null, phase: 'lobby', msg: '', namesDirty: true, fillBots: true, bots: {} };
   rooms.set(code, room);
   return room;
 }
@@ -43,13 +43,94 @@ function genMap() {
   return g;
 }
 
+// ===== BOTS (nível mediano) =====
+// Reagem com um pequeno atraso, às vezes hesitam, fogem das próprias bombas e
+// procuram inimigos, blocos e itens — mas não jogam perfeito.
+const BOT_NAMES = ['🤖 Zé', '🤖 Bia', '🤖 Rafa', '🤖 Léo', '🤖 Mia', '🤖 Theo', '🤖 Nina', '🤖 Caio', '🤖 Luna'];
+function placeBomb(room, i, p) {
+  if (room.phase != 'play' || !p.alive || p.placed >= p.nb || room.G.bombs.some(b => b.x == p.x && b.y == p.y)) return false;
+  room.G.bombs.push({ x: p.x, y: p.y, t: 2500, r: p.r, o: i, tm: p.team }); p.placed++;
+  return true;
+}
+// casas que vão pegar fogo em breve (chamas atuais + alcance das bombas)
+function dangerMap(room, extra) {
+  const { g, bombs, flames } = room.G, danger = new Set(flames.map(f => f.x + ',' + f.y));
+  for (const b of extra ? [...bombs, extra] : bombs) {
+    if (!extra && b.t > 2000) continue;              // bomba recém-plantada ainda dá tempo de sair
+    danger.add(b.x + ',' + b.y);
+    for (const [dx, dy] of Object.values(D)) for (let i = 1; i <= b.r; i++) {
+      const x = b.x + dx * i, y = b.y + dy * i, v = g[y][x];
+      if (v === 1) break;
+      danger.add(x + ',' + y);
+      if (v === 2 || v === 3) break;
+    }
+  }
+  return danger;
+}
+// busca em largura: devolve o primeiro passo até a casa-alvo mais perto
+function bfs(room, sx, sy, isTarget, danger) {
+  const { g, bombs } = room.G, seen = new Map([[sx + ',' + sy, null]]), q = [[sx, sy, 0]];
+  while (q.length) {
+    const [x, y, dist] = q.shift();
+    if (dist > 0 && isTarget(x, y)) {
+      let k = x + ',' + y, first = null;
+      while (seen.get(k)) { first = seen.get(k); k = first.px + ',' + first.py; }
+      return { dir: first.dir, dist, x, y };
+    }
+    if (dist >= 24) continue;
+    for (const [dir, [dx, dy]] of Object.entries(D)) {
+      const nx = x + dx, ny = y + dy, k = nx + ',' + ny, v = g[ny] && g[ny][nx];
+      if (seen.has(k) || (v !== 0 && v !== 3)) continue;
+      if (bombs.some(b => b.x == nx && b.y == ny)) continue;
+      if (danger && danger.has(k) && !isTarget(nx, ny)) continue;
+      seen.set(k, { px: x, py: y, dir }); q.push([nx, ny, dist + 1]);
+    }
+  }
+  return null;
+}
+function botThink(room, i, p) {
+  const { g, items, pl } = room.G, danger = dangerMap(room);
+  const flee = () => { const s = bfs(room, p.x, p.y, (x, y) => !dangerMap(room).has(x + ',' + y)); p.dir = s ? s.dir : null; };
+  if (danger.has(p.x + ',' + p.y)) return flee();
+  if (Math.random() < .12) { p.dir = Math.random() < .5 ? null : 'udlr'[Math.floor(Math.random() * 4)]; return; }  // hesitação
+  const enemies = pl.filter(q => q && q.alive && q.team != p.team);
+  const aligned = enemies.some(q => (q.x == p.x || q.y == p.y) && Math.abs(q.x - p.x) + Math.abs(q.y - p.y) <= p.r &&
+    ![...Array(Math.abs(q.x - p.x) + Math.abs(q.y - p.y) - 1)].some((_, k) =>
+      g[p.y + Math.sign(q.y - p.y) * (k + 1)][p.x + Math.sign(q.x - p.x) * (k + 1)] >= 1));
+  const nearBlock = Object.values(D).some(([dx, dy]) => g[p.y + dy][p.x + dx] === 2);
+  const nearEnemy = enemies.some(q => Math.abs(q.x - p.x) + Math.abs(q.y - p.y) <= 1);
+  if (p.bombCd <= 0 && (aligned || nearBlock || nearEnemy)) {
+    // só planta se tiver para onde fugir
+    const esc = bfs(room, p.x, p.y, (x, y) => !dangerMap(room, { x: p.x, y: p.y, r: p.r, t: 0 }).has(x + ',' + y));
+    if (esc && esc.dist <= 6 && placeBomb(room, i, p)) { p.bombCd = 2200 + Math.random() * 1500; return flee(); }
+  }
+  const item = bfs(room, p.x, p.y, (x, y) => items[x + ',' + y], danger);
+  if (item && item.dist <= 8) { p.dir = item.dir; return; }
+  const foe = bfs(room, p.x, p.y, (x, y) => enemies.some(q => q.x == x && q.y == y), danger);
+  if (foe && foe.dist > 1) { p.dir = foe.dir; return; }
+  const block = bfs(room, p.x, p.y, (x, y) => Object.values(D).some(([dx, dy]) => g[y + dy] && g[y + dy][x + dx] === 2), danger);
+  if (block && block.dist > 0) { p.dir = block.dir; return; }
+  const open = Object.entries(D).filter(([, [dx, dy]]) => (g[p.y + dy][p.x + dx] === 0 || g[p.y + dy][p.x + dx] === 3) && !danger.has((p.x + dx) + ',' + (p.y + dy)));
+  p.dir = open.length ? open[Math.floor(Math.random() * open.length)][0] : null;
+}
+
 function start(room) {
   const g = genMap(), pl = Array(MAXP).fill(null), cnt = [0, 0];
+  room.bots = {};
   room.slots.forEach((s, i) => {
     if (!s) return;
     const [sx, sy] = SPL[cnt[s.team]++];
     pl[i] = { x: s.team ? MW - 1 - sx : sx, y: sy, team: s.team, alive: true, nb: 1, r: 2, sp: 0, cd: 0, placed: 0, dir: null };
   });
+  if (room.fillBots) {   // completa os dois times até 5x5 com bots
+    let bi = 0;
+    for (let i = 0; i < MAXP; i++) {
+      if (pl[i]) continue;
+      const team = cnt[0] < PER ? 0 : 1, [sx, sy] = SPL[cnt[team]++];
+      pl[i] = { x: team ? MW - 1 - sx : sx, y: sy, team, alive: true, nb: 1, r: 2, sp: 0, cd: 0, placed: 0, dir: null, bot: true, think: Math.random() * 400, bombCd: 1200 };
+      room.bots[i] = [BOT_NAMES[bi++ % BOT_NAMES.length], team];
+    }
+  }
   room.G = { g, items: {}, bombs: [], flames: [], pl, ec: [], ei: [] };
   room.phase = 'play'; room.msg = ''; room.namesDirty = true;
   const m = JSON.stringify({ t: 'map', g: g.map(r => r.join('')).join('') });
@@ -78,6 +159,11 @@ function explode(room, b) {
 
 function update(room, dt) {
   const { g, items, bombs, pl } = room.G;
+  pl.forEach((p, i) => {   // cérebro dos bots: pensa a cada ~250 ms
+    if (!p || !p.bot || !p.alive) return;
+    p.bombCd -= dt; p.think -= dt;
+    if (p.think <= 0) { p.think = 220 + Math.random() * 180; botThink(room, i, p); }
+  });
   for (const p of pl) {
     if (!p || !p.alive) continue;
     p.cd -= dt;
@@ -116,7 +202,7 @@ wss.on('connection', ws => {
     let d; try { d = JSON.parse(m); } catch { return; }
     if (d.t == 'join' && ws.slot == null) {
       let room;
-      if (d.create) {
+      if (d.create || d.solo) {
         if (rooms.size >= MAXROOMS) return ws.send(JSON.stringify({ t: 'err', m: 'Muitas salas abertas, tente de novo em instantes' }));
         room = newRoom();
       } else {
@@ -125,7 +211,7 @@ wss.on('connection', ws => {
       }
       const i = room.slots.findIndex(s => !s);
       if (room.phase == 'play' || i < 0) {
-        if (d.create && !room.slots.some(Boolean)) rooms.delete(room.code);
+        if ((d.create || d.solo) && !room.slots.some(Boolean)) rooms.delete(room.code);
         return ws.send(JSON.stringify({ t: 'err', m: i < 0 ? 'Sala cheia (máx. 10)' : 'Partida em andamento, aguarde terminar' }));
       }
       const c = [0, 1].map(t => room.slots.filter(s => s && s.team == t).length);
@@ -133,19 +219,19 @@ wss.on('connection', ws => {
       room.slots[i] = { ws, name: String(d.name || 'J' + (i + 1)).slice(0, 10), team: c[0] <= c[1] ? 0 : 1 };
       room.namesDirty = true;
       ws.send(JSON.stringify({ t: 'me', i, room: room.code }));
+      if (d.solo) { room.fillBots = true; start(room); }   // modo solo: entra direto, você + 9 bots
     }
     const room = ws.room;
     if (!room || ws.slot == null) return;
     const p = room.G && room.G.pl[ws.slot];
     if (d.t == 'dir' && p) p.dir = D[d.d] ? d.d : null;
-    if (d.t == 'bomb' && p && room.phase == 'play' && p.alive && p.placed < p.nb && !room.G.bombs.some(b => b.x == p.x && b.y == p.y)) {
-      room.G.bombs.push({ x: p.x, y: p.y, t: 2500, r: p.r, o: ws.slot, tm: p.team }); p.placed++;
-    }
+    if (d.t == 'bomb' && p) placeBomb(room, ws.slot, p);
+    if (d.t == 'bots' && room.phase != 'play') { room.fillBots = !room.fillBots; room.namesDirty = true; }
     if (d.t == 'team' && room.phase != 'play') {
       const s = room.slots[ws.slot], nt = 1 - s.team;
       if (room.slots.filter(x => x && x.team == nt).length < PER) { s.team = nt; room.namesDirty = true; }
     }
-    if (d.t == 'start' && room.phase != 'play' && [0, 1].every(t => room.slots.some(s => s && s.team == t))) start(room);
+    if (d.t == 'start' && room.phase != 'play' && (room.fillBots || [0, 1].every(t => room.slots.some(s => s && s.team == t)))) start(room);
   });
   ws.on('close', () => {
     const room = ws.room;
@@ -166,7 +252,10 @@ setInterval(() => {
     if (tick % 3) continue;
     const { G } = room;
     const base = { t: 's', phase: room.phase, msg: room.msg };
-    if (room.namesDirty || room.phase != 'play') base.n = room.slots.map(s => s && [s.name, s.team]);
+    if (room.namesDirty || room.phase != 'play') {
+      base.n = room.slots.map((s, i) => s ? [s.name, s.team] : room.bots[i] || null);
+      base.fill = room.fillBots;
+    }
     if (G) {
       base.b = G.bombs.map(b => [b.x, b.y]); base.f = G.flames.map(f => [f.x, f.y, f.t > 200 ? 1 : 0]);
       base.ec = G.ec; base.ei = G.ei; base.a = [0, 1].map(t => G.pl.filter(p => p && p.alive && p.team == t).length);
